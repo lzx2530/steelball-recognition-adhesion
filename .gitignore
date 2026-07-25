@@ -1,0 +1,6 @@
+# CCS generated output
+ti/electric_competition_empty/Debug/
+
+# Python bytecode cache
+__pycache__/
+*.py[cod]
