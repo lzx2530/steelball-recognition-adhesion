@@ -1,4 +1,5 @@
 import sys
+import math
 
 
 def _append_import_paths():
@@ -24,14 +25,21 @@ from libs.PipeLine import PipeLine
 from libs.AIBase import AIBase
 from libs.AI2D import Ai2d
 import gc
-import os
 import time
 import nncase_runtime as nn
 import ulab.numpy as np
 
 try:
+    from common_hw import MultiButton
+except ImportError:
+    MultiButton = None
+
+from offline_tuning import OfflineTuning
+
+try:
     from steelball_protocol import (
         ACK_BAD_PAYLOAD,
+        INVALID_RANGE_MM,
         K230UartLink,
         SteelBallVisionController,
         TYPE_MISSION_COMMAND,
@@ -50,13 +58,8 @@ except ImportError:
 KMODEL_PATH = "/sdcard/app/steel_ball_detection_320_topk_uint8.kmodel"
 MODEL_INPUT_SIZE = [320, 320]
 RGB888P_SIZE = [640, 360]
-DETECTION_ROIS = [(0, 0, 360, 360), (280, 0, 360, 360)]
 DISPLAY_MODE = "virt"
 DISPLAY_SIZE = [640, 360]
-# The camera is installed 180 degrees out of orientation.  Apply both sensor
-# flips so the YOLO input and the displayed image stay aligned.
-CAMERA_VFLIP = True
-CAMERA_HMIRROR = True
 LABELS = ["steel_ball"]
 CONFIDENCE_THRESHOLD = 0.20
 NMS_THRESHOLD = 0.45
@@ -65,39 +68,42 @@ MAX_DETECTIONS = 8
 BOX_COLOR = (255, 0, 255, 0)
 TEXT_COLOR = (255, 255, 255, 0)
 CAMERA_FPS = 30
-FRAME_RETRY_COUNT = 5
-GC_INTERVAL_FRAMES = 10
-ROI_INFERENCES_PER_FRAME = 1
-# Keep this disabled during normal detection.  Recreating PipeLine refreshes
-# the LCD and should be reserved for an actual, repeated capture failure.
-CAMERA_RESTART_INTERVAL_MS = 0
-CAMERA_RESTART_SETTLE_MS = 250
+FRAME_RETRY_COUNT = 3
+
+CAMERA_INTRINSICS_PATH = "/sdcard/app/camera_intrinsics_640x360.json"
+# Caliper-measured steel ball diameter.
+BALL_DIAMETER_MM = 10.0
 
 # K230 header: pin 22 is IO28/UART3_TXD and pin 28 is IO33/UART3_RXD.
 # Wire TX->RX, RX->TX, plus GND.
 # Change only these IO numbers if the harness differs.
-UART_ENABLED = True
+# Local calibration mode: print measurements in the CanMV terminal without TI.
+UART_ENABLED = False
 UART_ID = 3
 UART_TX_IO = 28
 UART_RX_IO = 33
 UART_BAUDRATE = 115200
 VISION_REPORT_INTERVAL_MS = 50
+TUNING_CONFIG_PATH = "/sdcard/app/steelball_tuning.json"
+BUTTON_CONFIGS = (
+    ("MENU", 20, 20),
+    ("PREVIOUS", 21, 21),
+    ("NEXT", 29, 29),
+    ("DECREASE", 30, 30),
+    ("INCREASE", 31, 31),
+)
+MENU_LONG_PRESS_MS = 1500
+ADJUST_REPEAT_DELAY_MS = 500
+ADJUST_REPEAT_MS = 120
 
-# Set this from a real measurement at 70 mm from the camera.  Its default is
-# intentionally visible here rather than hidden in the detector implementation.
-NEAR_BALL_DIAMETER_PX = 76.5
+# Measured at 70 mm with the 10 mm steel ball; keep margin for YOLO box jitter.
+NEAR_BALL_DIAMETER_PX = 105.0
 TARGET_STABLE_FRAMES = 3
 TARGET_LOST_FRAMES = 3
 
 
 def align_up(value, alignment):
     return (value + alignment - 1) // alignment * alignment
-
-
-def service_ide_interrupt():
-    exitpoint = getattr(os, "exitpoint", None)
-    if exitpoint is not None:
-        exitpoint()
 
 
 def center_pad_params(input_size, output_size):
@@ -116,36 +122,6 @@ def center_pad_params(input_size, output_size):
     return top, bottom, left, right
 
 
-def apply_camera_orientation(pipeline):
-    if CAMERA_VFLIP:
-        pipeline.sensor.set_vflip(True)
-    if CAMERA_HMIRROR:
-        pipeline.sensor.set_hmirror(True)
-
-
-def create_camera_pipeline():
-    pipeline = PipeLine(
-        rgb888p_size=RGB888P_SIZE,
-        display_mode=DISPLAY_MODE,
-        display_size=DISPLAY_SIZE,
-    )
-    pipeline.create(fps=CAMERA_FPS)
-    apply_camera_orientation(pipeline)
-    return pipeline
-
-
-def rebuild_camera_pipeline(pipeline, reason):
-    """Recreate the VICAP channels after sensor stop/run cannot recover."""
-    print("[CAMERA] rebuilding pipeline:", reason)
-    try:
-        pipeline.destroy()
-    except Exception as error:
-        print("[CAMERA] previous pipeline cleanup failed:", error)
-    gc.collect()
-    time.sleep_ms(CAMERA_RESTART_SETTLE_MS)
-    return create_camera_pipeline()
-
-
 def get_frame_with_retry(pipeline):
     last_error = None
     for attempt in range(1, FRAME_RETRY_COUNT + 1):
@@ -158,9 +134,32 @@ def get_frame_with_retry(pipeline):
                 % (attempt, FRAME_RETRY_COUNT, str(error))
             )
             if attempt < FRAME_RETRY_COUNT:
-                gc.collect()
-                time.sleep_ms(CAMERA_RESTART_SETTLE_MS)
+                time.sleep_ms(100)
     raise last_error
+
+
+def load_calibrated_focal_length(path, width, height):
+    try:
+        try:
+            import ujson as json_mod
+        except ImportError:
+            import json as json_mod
+        with open(path, "r") as stream:
+            calibration = json_mod.load(stream)
+        image_size = calibration["image_size"]
+        if int(image_size["width"]) != int(width) or int(image_size["height"]) != int(height):
+            raise ValueError("image size mismatch")
+        matrix = calibration["camera_matrix"]
+        fx = float(matrix[0][0])
+        fy = float(matrix[1][1])
+        if fx <= 0 or fy <= 0:
+            raise ValueError("invalid focal length")
+        focal_length = math.sqrt(fx * fy)
+        print("[CAL] focal=%.2f px fx=%.2f fy=%.2f" % (focal_length, fx, fy))
+        return focal_length
+    except Exception as error:
+        print("[CAL] intrinsics unavailable:", error)
+        return 0.0
 
 
 def service_ti_frames(uart_link, vision_controller, now_ms):
@@ -209,49 +208,15 @@ class YoloV8TopKApp(AIBase):
         self.labels = labels
         self.confidence_threshold = confidence_threshold
         self.nms_threshold = nms_threshold
-        self.debug_mode = debug_mode
-        self.roi_ai2ds = {}
-        self.active_roi = None
-        self.ai2d = self.create_ai2d()
-
-    def create_ai2d(self):
-        ai2d = Ai2d(self.debug_mode)
-        ai2d.set_ai2d_dtype(
+        self.ai2d = Ai2d(debug_mode)
+        self.ai2d.set_ai2d_dtype(
             nn.ai2d_format.NCHW_FMT,
             nn.ai2d_format.NCHW_FMT,
             np.uint8,
             np.uint8,
         )
-        return ai2d
 
-    def config_preprocess(self, detection_rois=None):
-        if detection_rois is not None:
-            self.roi_ai2ds = {}
-            for roi in detection_rois:
-                crop_x, crop_y, crop_width, crop_height = roi
-                if (
-                    crop_x < 0
-                    or crop_y < 0
-                    or crop_width <= 0
-                    or crop_height <= 0
-                    or crop_x + crop_width > self.rgb888p_size[0]
-                    or crop_y + crop_height > self.rgb888p_size[1]
-                ):
-                    raise ValueError("invalid detection ROI: %s" % str(roi))
-                ai2d = self.create_ai2d()
-                ai2d.crop(crop_x, crop_y, crop_width, crop_height)
-                ai2d.resize(
-                    nn.interp_method.tf_bilinear,
-                    nn.interp_mode.half_pixel,
-                )
-                ai2d.build(
-                    [1, 3, self.rgb888p_size[1], self.rgb888p_size[0]],
-                    [1, 3, self.model_input_size[1], self.model_input_size[0]],
-                )
-                self.roi_ai2ds[tuple(roi)] = ai2d
-            self.set_active_roi(detection_rois[0])
-            return
-
+    def config_preprocess(self):
         top, bottom, left, right = center_pad_params(
             self.rgb888p_size, self.model_input_size
         )
@@ -269,13 +234,6 @@ class YoloV8TopKApp(AIBase):
             [1, 3, self.model_input_size[1], self.model_input_size[0]],
         )
 
-    def set_active_roi(self, roi):
-        roi_key = tuple(roi)
-        if roi_key not in self.roi_ai2ds:
-            raise ValueError("ROI preprocessing is not configured: %s" % str(roi))
-        self.active_roi = roi_key
-        self.ai2d = self.roi_ai2ds[roi_key]
-
     def postprocess(self, results):
         if len(results) != 1:
             raise RuntimeError("TopK YOLO model must have exactly one output")
@@ -289,18 +247,12 @@ class YoloV8TopKApp(AIBase):
         elif output.shape != (5, TOPK_CANDIDATES):
             raise RuntimeError("unexpected TopK output shape: %s" % str(output.shape))
 
-        if self.active_roi is None:
-            input_width, input_height = self.rgb888p_size
-            offset_x = 0
-            offset_y = 0
-        else:
-            offset_x, offset_y, input_width, input_height = self.active_roi
         scale = min(
-            self.model_input_size[0] / input_width,
-            self.model_input_size[1] / input_height,
+            self.model_input_size[0] / self.rgb888p_size[0],
+            self.model_input_size[1] / self.rgb888p_size[1],
         )
-        resized_width = int(input_width * scale)
-        resized_height = int(input_height * scale)
+        resized_width = int(self.rgb888p_size[0] * scale)
+        resized_height = int(self.rgb888p_size[1] * scale)
         pad_x = (self.model_input_size[0] - resized_width) / 2
         pad_y = (self.model_input_size[1] - resized_height) / 2
 
@@ -313,10 +265,10 @@ class YoloV8TopKApp(AIBase):
             center_y = float(output[1, index])
             width = float(output[2, index])
             height = float(output[3, index])
-            x1 = (center_x - width / 2 - pad_x) / scale + offset_x
-            y1 = (center_y - height / 2 - pad_y) / scale + offset_y
-            x2 = (center_x + width / 2 - pad_x) / scale + offset_x
-            y2 = (center_y + height / 2 - pad_y) / scale + offset_y
+            x1 = (center_x - width / 2 - pad_x) / scale
+            y1 = (center_y - height / 2 - pad_y) / scale
+            x2 = (center_x + width / 2 - pad_x) / scale
+            y2 = (center_y + height / 2 - pad_y) / scale
             x1 = max(0.0, min(float(self.rgb888p_size[0] - 1), x1))
             y1 = max(0.0, min(float(self.rgb888p_size[1] - 1), y1))
             x2 = max(0.0, min(float(self.rgb888p_size[0] - 1), x2))
@@ -324,9 +276,6 @@ class YoloV8TopKApp(AIBase):
             if x2 > x1 and y2 > y1:
                 candidates.append([0, score, x1, y1, x2, y2])
 
-        return self.apply_nms(candidates)
-
-    def apply_nms(self, candidates):
         detections = []
         for candidate in candidates:
             keep = True
@@ -413,14 +362,115 @@ class YoloV8TopKApp(AIBase):
                 color=BOX_COLOR,
             )
 
+    @staticmethod
+    def draw_range_estimate(pipeline, range_mm):
+        if range_mm == INVALID_RANGE_MM:
+            return
+        pipeline.osd_img.draw_string_advanced(
+            8,
+            40,
+            28,
+            "range=%d mm" % range_mm,
+            color=(0, 255, 255, 0),
+        )
+
+    @staticmethod
+    def draw_tuning_overlay(pipeline, tuning, vision_controller):
+        target = vision_controller.current_target
+        if tuning.menu_active:
+            label, value = tuning.selected_text()
+            _, _, _, lower, upper, step, decimals = tuning.selected_item()
+            if decimals == 0:
+                range_text = "%d..%d step=%d" % (lower, upper, step)
+            else:
+                range_text = ("%%.%df..%%.%df step=%%.%df" %
+                              (decimals, decimals, decimals)) % (
+                                  lower, upper, step
+                              )
+            pipeline.osd_img.draw_string_advanced(
+                8, 82, 28, "SET %s = %s" % (label, value), color=TEXT_COLOR
+            )
+            pipeline.osd_img.draw_string_advanced(
+                8, 112, 20, range_text, color=TEXT_COLOR
+            )
+            pipeline.osd_img.draw_string_advanced(
+                8, 138, 20, "KEY2/3: item  KEY4/5: adjust",
+                color=TEXT_COLOR
+            )
+            pipeline.osd_img.draw_string_advanced(
+                8, 164, 20, "Hold KEY1: save and exit", color=TEXT_COLOR
+            )
+            return
+
+        pipeline.osd_img.draw_string_advanced(
+            8,
+            72,
+            20,
+            "conf=%.2f near=%dpx stable=%d lost=%d" % (
+                tuning.values["confidence_threshold"],
+                tuning.values["near_ball_diameter_px"],
+                tuning.values["stable_frame_count"],
+                tuning.values["lost_frame_count"],
+            ),
+            color=TEXT_COLOR,
+        )
+        if target is None:
+            target_text = "target=none  Hold KEY1: settings"
+        else:
+            target_text = "score=%.2f dia=%dpx stable=%d/%d" % (
+                target["score"],
+                target["diameter"],
+                vision_controller.stable_frames,
+                tuning.values["stable_frame_count"],
+            )
+        pipeline.osd_img.draw_string_advanced(
+            8, 98, 20, target_text, color=TEXT_COLOR
+        )
+
+
+def apply_tuning(detector, vision_controller, tuning):
+    values = tuning.values
+    detector.confidence_threshold = values["confidence_threshold"]
+    detector.nms_threshold = values["nms_threshold"]
+    vision_controller.near_ball_diameter_px = values["near_ball_diameter_px"]
+    vision_controller.stable_frame_count = values["stable_frame_count"]
+    vision_controller.lost_frame_count = values["lost_frame_count"]
+
 
 def main():
     pipeline = None
     detector = None
     uart_link = None
     try:
+        tuning = OfflineTuning(
+            TUNING_CONFIG_PATH,
+            {
+                "confidence_threshold": CONFIDENCE_THRESHOLD,
+                "near_ball_diameter_px": NEAR_BALL_DIAMETER_PX,
+                "stable_frame_count": TARGET_STABLE_FRAMES,
+                "lost_frame_count": TARGET_LOST_FRAMES,
+                "nms_threshold": NMS_THRESHOLD,
+            },
+        )
+        tuning.load()
+        buttons = None
+        if MultiButton is None:
+            print("[KEYS] common_hw.py unavailable; offline tuning disabled")
+        else:
+            buttons = MultiButton(
+                BUTTON_CONFIGS,
+                long_press_ms=MENU_LONG_PRESS_MS,
+                repeat_delay_ms=ADJUST_REPEAT_DELAY_MS,
+                repeat_ms=ADJUST_REPEAT_MS,
+                repeat_names=("DECREASE", "INCREASE"),
+            )
         print("[YOLO] initializing TopK pipeline without aicube...")
-        pipeline = create_camera_pipeline()
+        pipeline = PipeLine(
+            rgb888p_size=RGB888P_SIZE,
+            display_mode=DISPLAY_MODE,
+            display_size=DISPLAY_SIZE,
+        )
+        pipeline.create(fps=CAMERA_FPS)
         display_size = pipeline.get_display_size()
 
         detector = YoloV8TopKApp(
@@ -429,20 +479,24 @@ def main():
             RGB888P_SIZE,
             display_size,
             LABELS,
-            confidence_threshold=CONFIDENCE_THRESHOLD,
-            nms_threshold=NMS_THRESHOLD,
+            confidence_threshold=tuning.values["confidence_threshold"],
+            nms_threshold=tuning.values["nms_threshold"],
             debug_mode=0,
         )
-        detector.config_preprocess(DETECTION_ROIS)
+        detector.config_preprocess()
         print("[YOLO] ready, model:", KMODEL_PATH)
-        print("[YOLO] ROIs:", DETECTION_ROIS)
+        focal_length_px = load_calibrated_focal_length(
+            CAMERA_INTRINSICS_PATH, RGB888P_SIZE[0], RGB888P_SIZE[1]
+        )
 
         vision_controller = SteelBallVisionController(
             RGB888P_SIZE[0],
             RGB888P_SIZE[1],
-            stable_frame_count=TARGET_STABLE_FRAMES,
-            lost_frame_count=TARGET_LOST_FRAMES,
-            near_ball_diameter_px=NEAR_BALL_DIAMETER_PX,
+            stable_frame_count=tuning.values["stable_frame_count"],
+            lost_frame_count=tuning.values["lost_frame_count"],
+            near_ball_diameter_px=tuning.values["near_ball_diameter_px"],
+            focal_length_px=focal_length_px,
+            ball_diameter_mm=BALL_DIAMETER_MM,
         )
         if UART_ENABLED:
             uart_link = K230UartLink(
@@ -465,13 +519,13 @@ def main():
         fps = 0.0
         fps_start = time.ticks_ms()
         last_report_ms = time.ticks_ms()
-        last_camera_restart_ms = time.ticks_ms()
         uart_receive_error_reported = False
-        roi_index = 0
-        roi_detections = [[] for _ in DETECTION_ROIS]
         while True:
-            service_ide_interrupt()
             frame_start = time.ticks_ms()
+            if buttons is not None:
+                for key_name, event_name in buttons.poll_events():
+                    if tuning.handle_event(key_name, event_name):
+                        apply_tuning(detector, vision_controller, tuning)
             if uart_link is not None and uart_link.ready:
                 service_ti_frames(uart_link, vision_controller, frame_start)
                 if not uart_link.ready and not uart_receive_error_reported:
@@ -479,47 +533,20 @@ def main():
                     uart_receive_error_reported = True
                 if vision_controller.check_ti_timeout(frame_start):
                     print("[UART] TI status timeout")
-            if (
-                CAMERA_RESTART_INTERVAL_MS > 0
-                and
-                time.ticks_diff(frame_start, last_camera_restart_ms)
-                >= CAMERA_RESTART_INTERVAL_MS
-            ):
-                pipeline = rebuild_camera_pipeline(
-                    pipeline, "periodic refresh"
-                )
-                last_camera_restart_ms = time.ticks_ms()
-            try:
-                image_np = get_frame_with_retry(pipeline)
-            except RuntimeError as error:
-                print("[CAMERA] frame unavailable, rebuilding:", error)
-                pipeline = rebuild_camera_pipeline(
-                    pipeline, "repeated snapshot failure"
-                )
-                last_camera_restart_ms = time.ticks_ms()
-                continue
+            image_np = get_frame_with_retry(pipeline)
 
-            detections = []
-            for _ in range(ROI_INFERENCES_PER_FRAME):
-                service_ide_interrupt()
-                roi = DETECTION_ROIS[roi_index]
-                detector.set_active_roi(roi)
-                roi_detections[roi_index] = detector.run(image_np)
-                roi_index = (roi_index + 1) % len(DETECTION_ROIS)
-            for roi_detection in roi_detections:
-                detections.extend(roi_detection)
-            detections = detector.apply_nms(detections)
-            # snapshot(chn=2) uses a finite VICAP buffer pool.  Drop the
-            # camera image as soon as inference is complete before drawing.
-            del image_np
+            detections = detector.run(image_np)
             vision_controller.update_detections(detections)
+            range_estimate_mm = vision_controller.current_range_estimate_mm()
 
             detector.draw_result(pipeline, detections, fps)
+            detector.draw_range_estimate(pipeline, range_estimate_mm)
+            detector.draw_tuning_overlay(pipeline, tuning, vision_controller)
             pipeline.show_image()
+            if frame_count % 10 == 0:
+                gc.collect()
 
             frame_count += 1
-            if frame_count % GC_INTERVAL_FRAMES == 0:
-                gc.collect()
             now = time.ticks_ms()
             if (
                 uart_link is not None
@@ -536,14 +563,33 @@ def main():
                 max_score = 0.0
                 if detections is not None and len(detections) > 0:
                     max_score = float(detections[0][1])
-                print(
-                    "[YOLO] balls=%d max=%.3f fps=%.1f"
-                    % (
-                        0 if detections is None else len(detections),
-                        max_score,
-                        fps,
+                target = vision_controller.current_target
+                if target is None:
+                    print("[MEASURE] no ball  fps=%.1f" % fps)
+                else:
+                    diameter_px = target["diameter"]
+                    if range_estimate_mm == INVALID_RANGE_MM:
+                        center_range_text = "--"
+                        surface_range_text = "--"
+                    else:
+                        center_range_text = str(range_estimate_mm)
+                        surface_range_text = str(max(0, round(range_estimate_mm - BALL_DIAMETER_MM / 2.0)))
+                    near_text = "YES" if diameter_px >= NEAR_BALL_DIAMETER_PX else "NO"
+                    print(
+                        "[MEASURE] balls=%d score=%.3f ball_diameter_px=%d "
+                        "camera_to_ball_center_mm=%s camera_to_ball_surface_mm=%s "
+                        "near=%s threshold_px=%.1f fps=%.1f"
+                        % (
+                            target["target_count"],
+                            target["score"],
+                            diameter_px,
+                            center_range_text,
+                            surface_range_text,
+                            near_text,
+                            NEAR_BALL_DIAMETER_PX,
+                            fps,
+                        )
                     )
-                )
                 frame_count = 0
                 fps_start = now
     except KeyboardInterrupt:

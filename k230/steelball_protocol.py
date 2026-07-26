@@ -221,14 +221,17 @@ class SteelBallVisionController:
 
     def __init__(self, frame_width, frame_height, stable_frame_count=3,
                  lost_frame_count=3, target_match_distance_px=96,
-                 near_ball_diameter_px=100):
+                 near_ball_diameter_px=100, focal_length_px=0,
+                 ball_diameter_mm=0):
         self.frame_width = int(frame_width)
         self.frame_height = int(frame_height)
         self.stable_frame_count = max(1, int(stable_frame_count))
         self.lost_frame_count = max(1, int(lost_frame_count))
         self.target_match_distance_px = max(1, int(target_match_distance_px))
         # Calibrate this value with the real steel ball at 70 mm before use.
-        self.near_ball_diameter_px = max(1, int(near_ball_diameter_px))
+        self.near_ball_diameter_px = max(1.0, float(near_ball_diameter_px))
+        self.focal_length_px = max(0.0, float(focal_length_px))
+        self.ball_diameter_mm = max(0.0, float(ball_diameter_mm))
         self.mission_id = 0
         self.mission_active = False
         self.vision_state = VISION_READY
@@ -239,6 +242,16 @@ class SteelBallVisionController:
         self.ti_status = None
         self.mission_start_ms = None
         self.last_ti_status_ms = None
+
+    def current_range_estimate_mm(self):
+        target = self.current_target
+        if target is None or self.focal_length_px <= 0 or self.ball_diameter_mm <= 0:
+            return INVALID_RANGE_MM
+        diameter_px = float(target["diameter"])
+        if diameter_px <= 0:
+            return INVALID_RANGE_MM
+        range_mm = round(self.focal_length_px * self.ball_diameter_mm / diameter_px)
+        return clamp(range_mm, 1, INVALID_RANGE_MM - 1)
 
     def _clear_target(self):
         self.stable_frames = 0
@@ -368,6 +381,7 @@ class SteelBallVisionController:
         diameter = 0
         confidence = 0
         target_count = 0
+        range_estimate = INVALID_RANGE_MM
         if target is not None and self.mission_active:
             flags |= VISION_FLAG_TARGET_VALID
             center_x = clamp(round((target["center_x"] - self.frame_width / 2.0)
@@ -377,6 +391,9 @@ class SteelBallVisionController:
             diameter = clamp(target["diameter"], 0, 0xFFFF)
             confidence = clamp(round(target["score"] * 1000.0), 0, 1000)
             target_count = clamp(target["target_count"], 0, 0xFF)
+            range_estimate = self.current_range_estimate_mm()
+            if range_estimate != INVALID_RANGE_MM:
+                flags |= VISION_FLAG_RANGE_VALID
         if self.mission_active and self.stable_frames >= self.stable_frame_count:
             flags |= VISION_FLAG_TARGET_STABLE
         if self.vision_state == VISION_NEAR_HANDOFF:
@@ -390,7 +407,7 @@ class SteelBallVisionController:
             center_x,
             center_y,
             diameter,
-            INVALID_RANGE_MM,
+            range_estimate,
             confidence,
             self.stable_frames,
             target_count,

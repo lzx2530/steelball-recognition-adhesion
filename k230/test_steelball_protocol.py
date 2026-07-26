@@ -44,6 +44,28 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(report["vision_state"], protocol.VISION_READY)
         self.assertEqual(report["flags"] & protocol.VISION_FLAG_TARGET_VALID, 0)
 
+    def test_calibrated_range_is_reported_when_intrinsics_are_available(self):
+        controller = protocol.SteelBallVisionController(
+            640, 360, focal_length_px=700.0, ball_diameter_mm=10.0
+        )
+        controller.handle_command(1, protocol.CMD_START)
+        controller.update_detections([[0, 0.9, 270, 130, 370, 230]])
+
+        report = protocol.unpack_vision_report(controller.vision_payload())
+
+        self.assertEqual(report["range_estimate_mm"], 70)
+        self.assertNotEqual(report["flags"] & protocol.VISION_FLAG_RANGE_VALID, 0)
+
+    def test_range_stays_invalid_without_intrinsics(self):
+        controller = protocol.SteelBallVisionController(640, 360)
+        controller.handle_command(1, protocol.CMD_START)
+        controller.update_detections([[0, 0.9, 270, 130, 370, 230]])
+
+        report = protocol.unpack_vision_report(controller.vision_payload())
+
+        self.assertEqual(report["range_estimate_mm"], protocol.INVALID_RANGE_MM)
+        self.assertEqual(report["flags"] & protocol.VISION_FLAG_RANGE_VALID, 0)
+
     def test_command_ack_payload_is_repeatable(self):
         payload = protocol.pack_ack(protocol.TYPE_MISSION_COMMAND, 31,
                                     protocol.ACK_OK, 6)

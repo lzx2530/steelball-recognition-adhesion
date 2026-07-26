@@ -1,0 +1,98 @@
+{
+  "model": "opencv_radtan",
+  "image_size": {
+    "width": 640,
+    "height": 360
+  },
+  "checkerboard": {
+    "inner_corners": {
+      "columns": 9,
+      "rows": 6
+    },
+    "square_size_mm": 20.0
+  },
+  "camera_matrix": [
+    [
+      785.4511951455773,
+      0.0,
+      365.8772829952651
+    ],
+    [
+      0.0,
+      785.320762380066,
+      194.84336314119574
+    ],
+    [
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "distortion_coefficients": [
+    0.01295281529099566,
+    0.3184461726396858,
+    0.007782017427496513,
+    -0.005062338149812232,
+    -1.500365496178655
+  ],
+  "rms_reprojection_error_px": 0.24429591791231953,
+  "mean_image_reprojection_error_px": 0.22901717417391704,
+  "max_image_reprojection_error_px": 0.39172444678313445,
+  "accepted_images": [
+    "calib_001.jpg",
+    "calib_002.jpg",
+    "calib_003.jpg",
+    "calib_004.jpg",
+    "calib_005.jpg",
+    "calib_006.jpg",
+    "calib_007.jpg",
+    "calib_008.jpg",
+    "calib_009.jpg",
+    "calib_010.jpg",
+    "calib_011.jpg",
+    "calib_012.jpg",
+    "calib_013.jpg",
+    "calib_014.jpg",
+    "calib_015.jpg",
+    "calib_016.jpg",
+    "calib_017.jpg",
+    "calib_018.jpg",
+    "calib_019.jpg",
+    "calib_020.jpg",
+    "calib_021.jpg",
+    "calib_022.jpg",
+    "calib_023.jpg",
+    "calib_024.jpg",
+    "calib_025.jpg",
+    "calib_026.jpg"
+  ],
+  "per_image_reprojection_error_px": {
+    "calib_001.jpg": 0.31437626598756213,
+    "calib_002.jpg": 0.1992236662295655,
+    "calib_003.jpg": 0.2204144818317197,
+    "calib_004.jpg": 0.2551876742250298,
+    "calib_005.jpg": 0.16360904472853643,
+    "calib_006.jpg": 0.13901127547700826,
+    "calib_007.jpg": 0.3241063498087861,
+    "calib_008.jpg": 0.15175684928145142,
+    "calib_009.jpg": 0.12354634860700466,
+    "calib_010.jpg": 0.2663077856539999,
+    "calib_011.jpg": 0.14571605410947963,
+    "calib_012.jpg": 0.13933804312951112,
+    "calib_013.jpg": 0.36286840238570583,
+    "calib_014.jpg": 0.22041392056714906,
+    "calib_015.jpg": 0.1635681054957524,
+    "calib_016.jpg": 0.3796669397276485,
+    "calib_017.jpg": 0.25991687159953414,
+    "calib_018.jpg": 0.24423161621467374,
+    "calib_019.jpg": 0.39172444678313445,
+    "calib_020.jpg": 0.2474222834891091,
+    "calib_021.jpg": 0.35980927653081834,
+    "calib_022.jpg": 0.272045758610813,
+    "calib_023.jpg": 0.15796605347645368,
+    "calib_024.jpg": 0.22751494725870536,
+    "calib_025.jpg": 0.11416675911534276,
+    "calib_026.jpg": 0.11053730819734744
+  },
+  "rejected_images": []
+}
