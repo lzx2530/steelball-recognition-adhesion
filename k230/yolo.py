@@ -73,8 +73,8 @@ FRAME_RETRY_DELAY_MS = 40
 CAMERA_AUTO_EXPOSURE = True
 CAMERA_AUTO_GAIN = True
 CAMERA_AUTO_WHITE_BALANCE = True
-CAMERA_VFLIP = False
-CAMERA_HMIRROR = False
+CAMERA_VFLIP = True
+CAMERA_HMIRROR = True
 CAMERA_STARTUP_SETTLE_MS = 300
 GC_INTERVAL_FRAMES = 10
 CAMERA_RESTART_INTERVAL_MS = 0
@@ -179,10 +179,19 @@ def configure_camera_image_controls(pipeline):
 
 
 def apply_camera_orientation(pipeline):
-    if CAMERA_VFLIP:
-        pipeline.sensor.set_vflip(True)
-    if CAMERA_HMIRROR:
-        pipeline.sensor.set_hmirror(True)
+    sensor = pipeline.sensor
+    try:
+        sensor.set_hmirror(1 if CAMERA_HMIRROR else 0)
+    except Exception as e:
+        print("[CAMERA] set_hmirror failed:", e)
+    try:
+        sensor.set_vflip(1 if CAMERA_VFLIP else 0)
+    except Exception as e:
+        print("[CAMERA] set_vflip failed:", e)
+    print(
+        "[CAMERA] orientation vflip=%s hmirror=%s"
+        % (str(CAMERA_VFLIP), str(CAMERA_HMIRROR))
+    )
 
 
 def create_camera_pipeline():
@@ -192,8 +201,8 @@ def create_camera_pipeline():
         display_size=DISPLAY_SIZE,
     )
     pipeline.create(fps=CAMERA_FPS)
-    apply_camera_orientation(pipeline)
     configure_camera_image_controls(pipeline)
+    apply_camera_orientation(pipeline)
     time.sleep_ms(CAMERA_STARTUP_SETTLE_MS)
     return pipeline
 
@@ -224,6 +233,7 @@ class ConfidenceHysteresis:
         self.lost_frame_count = max(1, int(lost_frame_count))
         self.last_center = None
         self.lost_frames = 0
+        self.ema_alpha = 0.2
 
     @property
     def threshold(self):
@@ -266,7 +276,12 @@ class ConfidenceHysteresis:
         if matching_detections:
             matching_detections.sort(key=lambda item: item[0])
             selected = matching_detections[0][1]
-            self.last_center = self.center_of(selected)
+            new_center = self.center_of(selected)
+            alpha = self.ema_alpha
+            self.last_center = (
+                self.last_center[0] * (1.0 - alpha) + new_center[0] * alpha,
+                self.last_center[1] * (1.0 - alpha) + new_center[1] * alpha,
+            )
             self.lost_frames = 0
             if selected not in strong_detections:
                 strong_detections.append(selected)
@@ -570,7 +585,7 @@ class YoloV8TopKApp(AIBase):
         )
 
 
-def apply_tuning(detector, vision_controller, tuning, confidence_hysteresis, pipeline):
+def apply_tuning(detector, vision_controller, tuning, confidence_hysteresis):
     values = tuning.values
     detector.confidence_threshold = values.get("confidence_threshold", 0.25)
     detector.nms_threshold = values.get("nms_threshold", 0.45)
@@ -579,18 +594,6 @@ def apply_tuning(detector, vision_controller, tuning, confidence_hysteresis, pip
     vision_controller.near_ball_diameter_px = values.get("near_ball_diameter_px", 105.0)
     vision_controller.stable_frame_count = values.get("stable_frame_count", 3)
     vision_controller.lost_frame_count = values.get("lost_frame_count", 3)
-    exposure_us = int(values.get("exposure_us", 0))
-    if exposure_us > 0:
-        try:
-            pipeline.sensor.set_auto_exposure(False)
-            pipeline.sensor.set_exposure_time(exposure_us)
-        except Exception as error:
-            print("[CAMERA] manual exposure setup failed:", error)
-    else:
-        try:
-            pipeline.sensor.set_auto_exposure(True)
-        except Exception as error:
-            print("[CAMERA] auto exposure restore failed:", error)
 
 
 def main():
@@ -607,7 +610,6 @@ def main():
                 "stable_frame_count": TARGET_STABLE_FRAMES,
                 "lost_frame_count": TARGET_LOST_FRAMES,
                 "nms_threshold": NMS_THRESHOLD,
-                "exposure_us": 0,
             },
         )
         tuning.load()
@@ -686,7 +688,7 @@ def main():
             if buttons is not None:
                 for key_name, event_name in buttons.poll_events():
                     if tuning.handle_event(key_name, event_name):
-                        apply_tuning(detector, vision_controller, tuning, confidence_hysteresis, pipeline)
+                        apply_tuning(detector, vision_controller, tuning, confidence_hysteresis)
             if uart_link is not None and uart_link.ready:
                 service_ti_frames(uart_link, vision_controller, frame_start)
                 if not uart_link.ready and not uart_receive_error_reported:

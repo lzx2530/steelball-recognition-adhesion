@@ -13,7 +13,6 @@ TUNING_ITEMS = (
     ("stable_frame_count", "STABLE", 3, 1, 8, 1, 0),
     ("lost_frame_count", "LOST", 3, 1, 10, 1, 0),
     ("nms_threshold", "NMS", 0.45, 0.20, 0.70, 0.05, 2),
-    ("exposure_us", "EXP US", 0, 0, 50000, 500, 0),
 )
 
 
