@@ -1,0 +1,6 @@
+{
+    "python.analysis.extraPaths": [
+        "C:\\Users\\ASUS\\.kendryte\\k230_canmv_stubs\\fd97a5d89e1e572bb208bac8187d7e02847ac4a1"
+    ],
+    "python.analysis.stubPath": "C:\\Users\\ASUS\\.kendryte\\k230_canmv_pylance\\1d7d8bd15ce617c5\\typings"
+}

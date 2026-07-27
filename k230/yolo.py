@@ -87,7 +87,7 @@ VISION_REPORT_INTERVAL_MS = 50
 TUNING_CONFIG_PATH = "/sdcard/app/steelball_tuning.json"
 BUTTON_CONFIGS = (
     ("MENU", 20, 20),
-    ("PREVIOUS", 21, 21),
+    ("PREVIOUS", 27, 27),
     ("NEXT", 29, 29),
     ("DECREASE", 30, 30),
     ("INCREASE", 31, 31),

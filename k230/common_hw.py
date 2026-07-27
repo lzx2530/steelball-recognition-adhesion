@@ -178,7 +178,7 @@ class MultiButton:
         self._long_ms = long_press_ms
         self._repeat_delay_ms = repeat_delay_ms
         self._repeat_ms = repeat_ms
-        self._repeat_names = repeat_names
+        self._repeat_names = ("KEY3", "KEY4") if repeat_names is None else repeat_names
         self._init(button_configs)
 
     def _init(self, button_configs):
