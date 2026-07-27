@@ -180,31 +180,23 @@ def configure_camera_image_controls(pipeline):
         print("[CAMERA] image control setup failed:", error)
 
 
-def apply_camera_orientation(pipeline):
-    sensor = pipeline.sensor
-    try:
-        sensor.set_hmirror(1 if CAMERA_HMIRROR else 0)
-    except Exception as e:
-        print("[CAMERA] set_hmirror failed:", e)
-    try:
-        sensor.set_vflip(1 if CAMERA_VFLIP else 0)
-    except Exception as e:
-        print("[CAMERA] set_vflip failed:", e)
-    print(
-        "[CAMERA] orientation vflip=%s hmirror=%s"
-        % (str(CAMERA_VFLIP), str(CAMERA_HMIRROR))
-    )
-
-
 def create_camera_pipeline():
     pipeline = PipeLine(
         rgb888p_size=RGB888P_SIZE,
         display_mode=DISPLAY_MODE,
         display_size=DISPLAY_SIZE,
     )
-    pipeline.create(fps=CAMERA_FPS)
+    # CanMV v1.8 applies VICAP mirror bits during create() before sensor.run().
+    pipeline.create(
+        hmirror=CAMERA_HMIRROR,
+        vflip=CAMERA_VFLIP,
+        fps=CAMERA_FPS,
+    )
     configure_camera_image_controls(pipeline)
-    apply_camera_orientation(pipeline)
+    print(
+        "[CAMERA] startup orientation vflip=%s hmirror=%s"
+        % (str(CAMERA_VFLIP), str(CAMERA_HMIRROR))
+    )
     time.sleep_ms(CAMERA_STARTUP_SETTLE_MS)
     return pipeline
 
