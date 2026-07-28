@@ -94,8 +94,8 @@ BALL_DIAMETER_MM = 10.0
 # K230 header: pin 22 is IO28/UART3_TXD and pin 28 is IO33/UART3_RXD.
 # Wire TX->RX, RX->TX, plus GND.
 # Change only these IO numbers if the harness differs.
-# Local calibration mode: print measurements in the CanMV terminal without TI.
-UART_ENABLED = False
+# Steel-ball vehicle mode: exchange mission, vision and status frames with TI.
+UART_ENABLED = True
 UART_ID = 3
 UART_TX_IO = 28
 UART_RX_IO = 33
@@ -114,7 +114,7 @@ ADJUST_REPEAT_DELAY_MS = 500
 ADJUST_REPEAT_MS = 120
 
 # Measured at 70 mm with the 10 mm steel ball; keep margin for YOLO box jitter.
-NEAR_BALL_DIAMETER_PX = 105.0
+NEAR_BALL_DIAMETER_PX = 30.0
 TARGET_STABLE_FRAMES = 3
 TARGET_LOST_FRAMES = 3
 
@@ -608,7 +608,7 @@ class YoloV8TopKApp(AIBase):
             "acq=%.2f trk=%.2f near=%dpx stable=%d lost=%d" % (
                 tuning.values.get("confidence_threshold", 0.25),
                 tuning.values.get("track_confidence_threshold", 0.15),
-                tuning.values.get("near_ball_diameter_px", 105.0),
+                tuning.values.get("near_ball_diameter_px", NEAR_BALL_DIAMETER_PX),
                 tuning.values.get("stable_frame_count", 3),
                 tuning.values.get("lost_frame_count", 3),
             ),
@@ -634,7 +634,7 @@ def apply_tuning(detector, vision_controller, tuning, confidence_hysteresis):
     detector.nms_threshold = values.get("nms_threshold", 0.45)
     confidence_hysteresis.acquire_threshold = float(values.get("confidence_threshold", 0.25))
     confidence_hysteresis.track_threshold = float(values.get("track_confidence_threshold", 0.15))
-    vision_controller.near_ball_diameter_px = values.get("near_ball_diameter_px", 105.0)
+    vision_controller.near_ball_diameter_px = values.get("near_ball_diameter_px", NEAR_BALL_DIAMETER_PX)
     vision_controller.stable_frame_count = values.get("stable_frame_count", 3)
     vision_controller.lost_frame_count = values.get("lost_frame_count", 3)
 
@@ -693,7 +693,7 @@ def main():
             RGB888P_SIZE[1],
             stable_frame_count=tuning.values.get("stable_frame_count", 3),
             lost_frame_count=tuning.values.get("lost_frame_count", 3),
-            near_ball_diameter_px=tuning.values.get("near_ball_diameter_px", 105.0),
+            near_ball_diameter_px=tuning.values.get("near_ball_diameter_px", NEAR_BALL_DIAMETER_PX),
             focal_length_px=focal_length_px,
             ball_diameter_mm=BALL_DIAMETER_MM,
         )
@@ -726,6 +726,8 @@ def main():
         last_report_ms = time.ticks_ms()
         last_camera_restart_ms = time.ticks_ms()
         uart_receive_error_reported = False
+        vision_tx_frames = 0
+        vision_tx_failures = 0
         roi_index = 0
         roi_detections = [[] for _ in DETECTION_ROIS]
         while True:
@@ -790,7 +792,10 @@ def main():
                 and uart_link.ready
                 and time.ticks_diff(now, last_report_ms) >= VISION_REPORT_INTERVAL_MS
             ):
-                if not uart_link.send(TYPE_VISION_REPORT, vision_controller.vision_payload()):
+                if uart_link.send(TYPE_VISION_REPORT, vision_controller.vision_payload()):
+                    vision_tx_frames += 1
+                else:
+                    vision_tx_failures += 1
                     vision_controller.set_fault()
                     print("[UART] send failed:", uart_link.error)
                 last_report_ms = now
@@ -827,6 +832,13 @@ def main():
                             fps,
                         )
                     )
+                print(
+                    "[UART] vision_tx=%d failed=%d ready=%s"
+                    % (vision_tx_frames, vision_tx_failures,
+                       str(uart_link is not None and uart_link.ready))
+                )
+                vision_tx_frames = 0
+                vision_tx_failures = 0
                 frame_count = 0
                 fps_start = now
     except KeyboardInterrupt:
