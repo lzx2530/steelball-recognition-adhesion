@@ -64,6 +64,7 @@ class MultiButtonRepeatTest(unittest.TestCase):
     def test_custom_adjustment_keys_repeat_while_held(self):
         buttons = self.hardware.MultiButton(
             (("DECREASE", 30, 30),),
+            debounce_ms=35,
             long_press_ms=1500,
             repeat_delay_ms=500,
             repeat_ms=120,
@@ -81,6 +82,16 @@ class MultiButtonRepeatTest(unittest.TestCase):
 
         self.clock.advance(120)
         self.assertEqual(buttons.poll_events(), [("DECREASE", "repeat")])
+
+    def test_zero_debounce_reports_press_on_first_down_edge(self):
+        buttons = self.hardware.MultiButton(
+            (("MODE", 20, 20),),
+            debounce_ms=0,
+        )
+        button_pin = buttons.buttons["MODE"]["pin"]
+        button_pin.raw_value = 0
+
+        self.assertEqual(buttons.poll_events(), [("MODE", "press")])
 
 
 if __name__ == "__main__":

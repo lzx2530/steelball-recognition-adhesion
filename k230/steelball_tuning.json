@@ -1,1 +1,1 @@
-{"near_ball_diameter_px": 30, "track_confidence_threshold": 0.15, "stable_frame_count": 3, "confidence_threshold": 0.10, "lost_frame_count": 3, "nms_threshold": 0.45}
+{"near_ball_diameter_px": 30, "track_confidence_threshold": 0.15, "stable_frame_count": 3, "confidence_threshold": 0.20, "lost_frame_count": 3, "nms_threshold": 0.45}

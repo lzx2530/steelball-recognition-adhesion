@@ -107,7 +107,7 @@ def pin_out():
 class DebouncedButton:
     """Single debounced, latched hardware button."""
 
-    def __init__(self, board_pin, gpio_num, debounce_ms=35):
+    def __init__(self, board_pin, gpio_num, debounce_ms=0):
         self.pin = None
         self.ready = False
         self.latched = False
@@ -149,7 +149,8 @@ class DebouncedButton:
         if raw_value != self.last_raw_value:
             self.last_raw_value = raw_value
             self.last_change_ms = now
-            return False
+            if self.debounce_ms > 0:
+                return False
         if time.ticks_diff(now, self.last_change_ms) < self.debounce_ms:
             return False
         if raw_value != self.stable_value:
@@ -169,7 +170,7 @@ StartButton = DebouncedButton
 class MultiButton:
     """Debounced multi-button input system with long press and repeat events."""
 
-    def __init__(self, button_configs, debounce_ms=35,
+    def __init__(self, button_configs, debounce_ms=0,
                  long_press_ms=700, repeat_delay_ms=320, repeat_ms=70,
                  repeat_names=None):
         self.buttons = {}
@@ -234,7 +235,8 @@ class MultiButton:
             if raw != st["last_raw_value"]:
                 st["last_raw_value"] = raw
                 st["last_change_ms"] = now
-                continue
+                if self._debounce_ms > 0:
+                    continue
             if time.ticks_diff(now, st["last_change_ms"]) < self._debounce_ms:
                 continue
             if raw != st["stable_value"]:

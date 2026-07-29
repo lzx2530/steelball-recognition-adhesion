@@ -71,16 +71,21 @@ BOX_COLOR = (255, 0, 255, 0)
 TEXT_COLOR = (255, 255, 255, 0)
 CAMERA_FPS = 30
 FRAME_RETRY_COUNT = 3
-FRAME_RETRY_DELAY_MS = 40
+FRAME_RETRY_DELAY_MS = 3
 CAMERA_AUTO_EXPOSURE = True
 CAMERA_AUTO_GAIN = True
 CAMERA_AUTO_WHITE_BALANCE = True
 CAMERA_VFLIP = True
 CAMERA_HMIRROR = True
-CAMERA_STARTUP_SETTLE_MS = 300
+CAMERA_STARTUP_SETTLE_MS = 30
+CAMERA_WARMUP_FRAMES = 2
+CAMERA_WARMUP_RETRY_COUNT = 3
+CAMERA_WARMUP_RETRY_DELAY_MS = 3
+CAMERA_STARTUP_CREATE_ATTEMPTS = 2
 GC_INTERVAL_FRAMES = 10
 CAMERA_RESTART_INTERVAL_MS = 0
-CAMERA_RESTART_SETTLE_MS = 250
+CAMERA_RESTART_SETTLE_MS = 20
+CAMERA_REBUILD_AFTER_FAILURES = 5
 
 ACQUIRE_CONFIDENCE_THRESHOLD = 0.12
 TRACK_CONFIDENCE_THRESHOLD = 0.15
@@ -162,43 +167,71 @@ def get_frame_with_retry(pipeline):
     raise last_error
 
 
+def warm_up_camera_pipeline(pipeline):
+    """Wait for consecutive valid VICAP frames before starting inference."""
+    warmed_frames = 0
+    for attempt in range(1, CAMERA_WARMUP_RETRY_COUNT + 1):
+        try:
+            pipeline.get_frame()
+            warmed_frames += 1
+            if warmed_frames >= CAMERA_WARMUP_FRAMES:
+                return True
+        except RuntimeError as error:
+            warmed_frames = 0
+            if attempt == CAMERA_WARMUP_RETRY_COUNT:
+                print("[CAMERA] warm-up incomplete:", error)
+                return False
+            time.sleep_ms(CAMERA_WARMUP_RETRY_DELAY_MS)
+    return False
+
+
 def configure_camera_image_controls(pipeline):
     try:
         sensor = pipeline.sensor
         sensor.set_auto_exposure(CAMERA_AUTO_EXPOSURE)
         sensor.set_auto_gain(CAMERA_AUTO_GAIN)
         sensor.set_auto_whitebal(CAMERA_AUTO_WHITE_BALANCE)
-        print(
-            "[CAMERA] AE=%s AG=%s AWB=%s"
-            % (
-                str(CAMERA_AUTO_EXPOSURE),
-                str(CAMERA_AUTO_GAIN),
-                str(CAMERA_AUTO_WHITE_BALANCE),
-            )
-        )
     except Exception as error:
-        print("[CAMERA] image control setup failed:", error)
+        pass
 
 
 def create_camera_pipeline():
-    pipeline = PipeLine(
-        rgb888p_size=RGB888P_SIZE,
-        display_mode=DISPLAY_MODE,
-        display_size=DISPLAY_SIZE,
-    )
-    # CanMV v1.8 applies VICAP mirror bits during create() before sensor.run().
-    pipeline.create(
-        hmirror=CAMERA_HMIRROR,
-        vflip=CAMERA_VFLIP,
-        fps=CAMERA_FPS,
-    )
-    configure_camera_image_controls(pipeline)
-    print(
-        "[CAMERA] startup orientation vflip=%s hmirror=%s"
-        % (str(CAMERA_VFLIP), str(CAMERA_HMIRROR))
-    )
-    time.sleep_ms(CAMERA_STARTUP_SETTLE_MS)
-    return pipeline
+    last_error = None
+    for attempt in range(CAMERA_STARTUP_CREATE_ATTEMPTS):
+        pipeline = None
+        try:
+            if attempt == 0:
+                print("[CAMERA] starting")
+            pipeline = PipeLine(
+                rgb888p_size=RGB888P_SIZE,
+                display_mode=DISPLAY_MODE,
+                display_size=DISPLAY_SIZE,
+            )
+            pipeline.create(
+                hmirror=CAMERA_HMIRROR,
+                vflip=CAMERA_VFLIP,
+                fps=CAMERA_FPS,
+            )
+            configure_camera_image_controls(pipeline)
+            time.sleep_ms(CAMERA_STARTUP_SETTLE_MS)
+            if warm_up_camera_pipeline(pipeline):
+                print("[CAMERA] ready")
+                return pipeline
+            if attempt + 1 == CAMERA_STARTUP_CREATE_ATTEMPTS:
+                print("[CAMERA] warm-up pending")
+                return pipeline
+            last_error = RuntimeError("camera warm-up retry")
+        except Exception as error:
+            last_error = error
+        try:
+            if pipeline is not None:
+                pipeline.destroy()
+        except Exception:
+            pass
+        gc.collect()
+        if attempt + 1 < CAMERA_STARTUP_CREATE_ATTEMPTS:
+            time.sleep_ms(CAMERA_RESTART_SETTLE_MS)
+    raise last_error
 
 
 def rebuild_camera_pipeline(pipeline, reason):

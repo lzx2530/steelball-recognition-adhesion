@@ -15,7 +15,6 @@ TUNING_ITEMS = (
     ("nms_threshold", "NMS", 0.45, 0.20, 0.70, 0.05, 2),
 )
 
-
 def clamp(value, lower, upper):
     return max(lower, min(upper, value))
 
